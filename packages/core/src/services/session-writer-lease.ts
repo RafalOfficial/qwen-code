@@ -34,11 +34,11 @@ const TRANSCRIPT_NO_FOLLOW_FLAG = nodeConstants.O_NOFOLLOW ?? 0;
 const TRANSCRIPT_NONBLOCK_FLAG = nodeConstants.O_NONBLOCK ?? 0;
 const TRANSCRIPT_READ_FLAGS =
   nodeConstants.O_RDONLY | TRANSCRIPT_NO_FOLLOW_FLAG | TRANSCRIPT_NONBLOCK_FLAG;
+// Without O_APPEND: Windows refuses to truncate through an append-only handle.
+const TRANSCRIPT_TRUNCATE_FLAGS =
+  nodeConstants.O_RDWR | TRANSCRIPT_NO_FOLLOW_FLAG | TRANSCRIPT_NONBLOCK_FLAG;
 const TRANSCRIPT_APPEND_FLAGS =
-  nodeConstants.O_APPEND |
-  nodeConstants.O_RDWR |
-  TRANSCRIPT_NO_FOLLOW_FLAG |
-  TRANSCRIPT_NONBLOCK_FLAG;
+  nodeConstants.O_APPEND | TRANSCRIPT_TRUNCATE_FLAGS;
 
 interface DurableLockDirectory {
   path: string;
@@ -896,9 +896,10 @@ async function openTranscriptForRead(
   }
 }
 
-async function openTranscriptForAppend(
+async function openTranscriptForWrite(
   filePath: string,
   expectedState: TranscriptState,
+  writeFlags: number,
 ): Promise<fs.FileHandle> {
   const pathState = await inspectTranscriptPath(filePath, true);
   if (!sameHardTranscriptState(pathState, expectedState)) {
@@ -907,8 +908,8 @@ async function openTranscriptForAppend(
 
   try {
     const flags = expectedState.exists
-      ? TRANSCRIPT_APPEND_FLAGS
-      : TRANSCRIPT_APPEND_FLAGS | nodeConstants.O_CREAT | nodeConstants.O_EXCL;
+      ? writeFlags
+      : writeFlags | nodeConstants.O_CREAT | nodeConstants.O_EXCL;
     return await fs.open(filePath, flags, 0o600);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -2804,7 +2805,11 @@ export class SessionWriterLease {
 
     let handle: fs.FileHandle | undefined;
     try {
-      handle = await openTranscriptForAppend(this.transcriptPath, expected);
+      handle = await openTranscriptForWrite(
+        this.transcriptPath,
+        expected,
+        TRANSCRIPT_TRUNCATE_FLAGS,
+      );
       const beforeState = await getOpenTranscriptState(
         this.transcriptPath,
         handle,
@@ -2890,9 +2895,10 @@ export class SessionWriterLease {
         recursive: true,
         mode: 0o700,
       });
-      handle = await openTranscriptForAppend(
+      handle = await openTranscriptForWrite(
         this.transcriptPath,
         expectedBefore,
+        TRANSCRIPT_APPEND_FLAGS,
       );
       let beforeState = await getOpenTranscriptState(
         this.transcriptPath,
